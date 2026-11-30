@@ -7,7 +7,7 @@
 
 </div>
 
-![A screenshot of dog making a DNS request](dog-screenshot.png)
+![A screenshot of dog making a DNS request](https://raw.githubusercontent.com/l1a/dog/master/dog-screenshot.png)
 
 ---
 
