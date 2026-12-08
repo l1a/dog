@@ -1,0 +1,14 @@
+Package: dog
+Version: @VERSION@-1
+Section: net
+Priority: optional
+Architecture: @ARCH@
+Maintainer: Ken Tobias <634380+l1a@users.noreply.github.com>
+Homepage: https://github.com/l1a/dog
+Installed-Size: @INSTALLED_SIZE@
+Depends: @SHLIBS_DEPENDS@
+Description: Command-line DNS client with colourful output, DoT, DoH and JSON
+ dog is a command-line DNS client, like dig but friendlier. It prints
+ colourful, readable output, takes simple arguments (dog example.com MX
+ @1.1.1.1), speaks DNS over UDP, TCP, TLS and HTTPS, can emit JSON, and knows
+ 35 record types, including HTTPS, SVCB, TLSA and the DNSSEC types.

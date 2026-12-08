@@ -145,10 +145,169 @@ jobs:
           name: release-${{ matrix.suffix }}
           path: dist/*
 
+  package-rpm:
+    name: Package RPM (${{ matrix.arch }})
+    needs: ci
+    runs-on: ${{ matrix.os }}
+    container: almalinux:9
+    defaults:
+      run:
+        shell: bash
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            arch: x86_64
+          - os: ubuntu-24.04-arm
+            arch: aarch64
+    steps:
+      - name: Install system dependencies (AlmaLinux 9)
+        run: |
+          set -euo pipefail
+          dnf -y install git make rpm-build python3 rust cargo gcc binutils
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Trust checkout directory
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
+      - name: Build SRPM
+        run: make -f .copr/Makefile srpm outdir=/tmp/srpm
+
+      - name: Rebuild distro-agnostic RPM
+        run: rpmbuild --rebuild --define 'dist %{nil}' /tmp/srpm/*.src.rpm
+
+      - name: Verify and stage binary RPM
+        run: |
+          set -euo pipefail
+          ver=$(python3 scripts/render_packaging.py --print-version)
+          arch="${{ matrix.arch }}"
+          top=$(rpm --eval '%{_topdir}')
+          rpm=$(find "$top/RPMS" -name "dog-${ver}-1.${arch}.rpm" -print -quit)
+          [ -n "$rpm" ] || { echo "::error::expected dog-${ver}-1.${arch}.rpm under $top/RPMS"; find "$top/RPMS" -type f; exit 1; }
+
+          rpm -qlp "$rpm" > /tmp/rpm-files.txt
+          cat /tmp/rpm-files.txt
+          for f in \
+            /usr/bin/dog \
+            /usr/share/man/man1/dog.1.gz \
+            /usr/share/bash-completion/completions/dog \
+            /usr/share/zsh/site-functions/_dog \
+            /usr/share/fish/vendor_completions.d/dog.fish \
+            /usr/share/nushell/vendor/autoload/50dog-completions.nu \
+            /usr/share/licenses/dog/LICENSE \
+            /usr/share/doc/dog/README.md; do
+            grep -qx "$f" /tmp/rpm-files.txt || { echo "::error::RPM missing $f"; exit 1; }
+          done
+
+          mkdir -p /tmp/check-elf dist
+          (cd /tmp/check-elf && rpm2cpio "$rpm" | cpio -idmu --quiet)
+          readelf -lW /tmp/check-elf/usr/bin/dog > /tmp/elf.txt
+          if grep -E 'GNU_STACK.*RWE' /tmp/elf.txt; then
+            echo "::error::/usr/bin/dog has executable GNU_STACK"
+            exit 1
+          fi
+          cp "$rpm" dist/
+
+      - name: Upload RPM artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: release-rpm-linux-${{ matrix.arch }}
+          path: dist/*.rpm
+
+  package-deb:
+    name: Package DEB (${{ matrix.arch }})
+    needs: ci
+    runs-on: ${{ matrix.os }}
+    container: ubuntu:22.04
+    defaults:
+      run:
+        shell: bash
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            arch: amd64
+          - os: ubuntu-24.04-arm
+            arch: arm64
+    steps:
+      - name: Install system dependencies (Ubuntu 22.04)
+        run: |
+          set -euo pipefail
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            git curl ca-certificates build-essential dpkg-dev python3 binutils lintian
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Trust checkout directory
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
+      - name: Install Rust toolchain (Ubuntu 22.04)
+        run: |
+          set -euo pipefail
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs -o /tmp/rustup-init.sh
+          sh /tmp/rustup-init.sh -y --default-toolchain stable --profile minimal
+          rm -f /tmp/rustup-init.sh
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          "$HOME/.cargo/bin/cargo" --version
+          "$HOME/.cargo/bin/rustc" --version
+
+      - name: Build and test release binary
+        run: |
+          cargo build --release --locked
+          cargo test --release --locked
+
+      - name: Build DEB package
+        run: python3 scripts/build_deb.py --arch "${{ matrix.arch }}" --out-dir dist
+
+      - name: Verify DEB package
+        run: |
+          set -euo pipefail
+          ver=$(python3 scripts/render_packaging.py --print-version)
+          deb="dist/dog_${ver}-1_${{ matrix.arch }}.deb"
+          [ -f "$deb" ] || { echo "::error::missing $deb"; ls -la dist; exit 1; }
+          lintian --fail-on error,warning --suppress-tags initial-upload-closes-no-bugs "$deb"
+          dpkg-deb -c "$deb" > /tmp/deb-files.txt
+          cat /tmp/deb-files.txt
+          for f in \
+            ./usr/bin/dog \
+            ./usr/share/man/man1/dog.1.gz \
+            ./usr/share/bash-completion/completions/dog \
+            ./usr/share/zsh/vendor-completions/_dog \
+            ./usr/share/fish/vendor_completions.d/dog.fish \
+            ./usr/share/nushell/vendor/autoload/50dog-completions.nu \
+            ./usr/share/doc/dog/copyright \
+            ./usr/share/doc/dog/README.md \
+            ./usr/share/doc/dog/changelog.Debian.gz; do
+            grep -qE "[[:space:]]${f//./\\.}\$" /tmp/deb-files.txt || { echo "::error::DEB missing $f"; exit 1; }
+          done
+          deps=$(dpkg-deb -f "$deb" Depends)
+          echo "Depends: $deps"
+          case "$deps" in
+            *libc6*) ;;
+            *) echo "::error::DEB Depends missing libc6"; exit 1 ;;
+          esac
+          mkdir -p /tmp/check-deb-elf
+          dpkg-deb -x "$deb" /tmp/check-deb-elf
+          readelf -lW /tmp/check-deb-elf/usr/bin/dog > /tmp/elf.txt
+          if grep -E 'GNU_STACK.*RWE' /tmp/elf.txt; then
+            echo "::error::/usr/bin/dog has executable GNU_STACK"
+            exit 1
+          fi
+
+      - name: Upload DEB artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: release-deb-linux-${{ matrix.arch }}
+          path: dist/*.deb
+
   release:
     name: Publish release
     if: github.ref_type == 'tag'
-    needs: build
+    needs: [build, package-rpm, package-deb]
     runs-on: ubuntu-latest
     permissions:
       contents: write

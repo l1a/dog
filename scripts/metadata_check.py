@@ -43,6 +43,8 @@ FILES = {
     "pkgbuild": "packaging/aur/PKGBUILD.in",
     "srcinfo": "packaging/aur/SRCINFO.in",
     "spec": "packaging/copr/dog.spec",
+    "deb_control": "packaging/deb/control.in",
+    "deb_copyright": "packaging/deb/copyright",
     "brew": "packaging/homebrew/dog.rb",
     "scoop": "packaging/scoop/dog.json",
     "readme": "README.md",
@@ -181,6 +183,10 @@ def check(root: Path = REPO_ROOT, overrides: dict[str, str] | None = None) -> li
     pairs.append(("Homebrew desc", value, brew_desc))
     value, err = grab("Homebrew license", r'^\s*license "(.*)"$', texts["brew"]); found += err
     pairs.append(("Homebrew license", value, licence))
+    value, err = grab("Debian control Description", r"^Description:\s*(.*?)\s*$", texts["deb_control"]); found += err
+    pairs.append(("Debian control Description", value, summary))
+    value, err = grab("Debian copyright License", r"^License:\s*(.*?)\s*$", texts["deb_copyright"]); found += err
+    pairs.append(("Debian copyright License", value, licence))
     pairs.append(("spec %description", spec_description(texts["spec"]), long_desc))
     try:
         scoop = json.loads(texts["scoop"])
@@ -216,7 +222,8 @@ def self_test() -> None:
     def must_fail(label: str, problems: list[str], needle: str) -> None:
         assert any(needle in p for p in problems), f"{label}: expected a problem containing {needle!r}, got {problems}"
 
-    summary = tomllib.loads((REPO_ROOT / META).read_text(encoding="utf-8"))["summary"]
+    meta = tomllib.loads((REPO_ROOT / META).read_text(encoding="utf-8"))
+    summary, licence = meta["summary"], meta["license"]
 
     # A drifted copy, one per channel.
     must_fail("Cargo description", corrupt("Cargo.toml", 'description = "A command-line DNS client, like dig', 'description = "A DNS client, like dig'), "Cargo.toml description")
@@ -229,11 +236,13 @@ def self_test() -> None:
     must_fail("Homebrew license", corrupt("packaging/homebrew/dog.rb", 'license "GPL-3.0-or-later"', 'license "MIT"'), "Homebrew license")
     must_fail("Scoop description", corrupt("packaging/scoop/dog.json", f'"description": "{summary}"', '"description": "Command-line DNS client"'), "Scoop description")
     must_fail("Scoop license", corrupt("packaging/scoop/dog.json", '"license": "GPL-3.0-or-later"', '"license": "MIT"'), "Scoop license")
+    must_fail("Debian control Description", corrupt("packaging/deb/control.in", f"Description: {summary}", "Description: Command-line DNS client"), "Debian control Description")
+    must_fail("Debian copyright License", corrupt("packaging/deb/copyright", f"License: {licence}", "License: MIT"), "Debian copyright License")
     must_fail("README tagline", corrupt("README.md", "friendlier.", "friendlier!"), "tagline")
 
     # The SOURCE changing while the copies stay put must be caught everywhere at once.
     drift = corrupt(META, f'summary = "{summary}"', 'summary = "Command-line DNS client for people"')
-    for needle in ("PKGBUILD pkgdesc", ".SRCINFO pkgdesc", "spec Summary", "Scoop description"):
+    for needle in ("PKGBUILD pkgdesc", ".SRCINFO pkgdesc", "spec Summary", "Debian control Description", "Scoop description"):
         must_fail("source drift", drift, needle)
 
     # Style rules on the source text.

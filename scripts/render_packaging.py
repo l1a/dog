@@ -38,6 +38,8 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 SENTINEL_RE = re.compile(r"@[A-Z0-9_]+@")
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 VERSION_RE = re.compile(r"^[0-9]+(\.[0-9]+)+$")
+DEB_ARCHES = ("amd64", "arm64")
+DEB_SIZE_RE = re.compile(r"^[1-9][0-9]*$")
 
 # Attributed to the project, not to `git config user.name`: the COPR render runs inside mock,
 # where there is no git configuration and no repository at all.
@@ -52,6 +54,7 @@ TARGETS = {
     "copr": ("packaging/copr/dog.spec", ("@VERSION@", "@CHANGELOG@")),
     "aur-pkgbuild": ("packaging/aur/PKGBUILD.in", ("@VERSION@", "@SHA256@")),
     "aur-srcinfo": ("packaging/aur/SRCINFO.in", ("@VERSION@", "@SHA256@")),
+    "deb-control": ("packaging/deb/control.in", ("@VERSION@", "@ARCH@", "@INSTALLED_SIZE@", "@SHLIBS_DEPENDS@")),
     "brew": ("packaging/homebrew/dog.rb", ("@VERSION@", "@SHA256@")),
     "scoop": ("packaging/scoop/dog.json", ("@VERSION@", "@SHA256_X86_64@", "@SHA256_ARM64@")),
 }
@@ -88,6 +91,34 @@ def validate_version(version: str) -> str:
     if not VERSION_RE.match(version):
         raise RenderError(f"not a version number: {version!r}")
     return version
+
+
+def repo_version(root: Path = REPO_ROOT) -> str:
+    return cargo_version((root / "Cargo.toml").read_text(encoding="utf-8"))
+
+
+def validate_deb_arch(arch: str) -> str:
+    if arch not in DEB_ARCHES:
+        raise RenderError(f"unsupported Debian arch {arch!r}; expected one of {DEB_ARCHES}")
+    return arch
+
+
+def validate_deb_installed_size(size: str | int) -> str:
+    s = str(size).strip()
+    if not DEB_SIZE_RE.match(s):
+        raise RenderError(f"deb Installed-Size must be a positive integer KiB value, got {size!r}")
+    return s
+
+
+def validate_deb_depends(depends: str) -> str:
+    s = depends.strip()
+    if not s:
+        raise RenderError("deb Depends must not be empty")
+    if any(ord(c) < 0x20 or ord(c) == 0x7F for c in s):
+        raise RenderError(f"deb Depends must be a single line with no control characters: {depends!r}")
+    if SENTINEL_RE.search(s):
+        raise RenderError(f"deb Depends must not contain sentinel tokens: {depends!r}")
+    return s
 
 
 def changelog_entry(version: str, now: float | None = None) -> str:
@@ -127,6 +158,9 @@ def render(
     *,
     sha256_x86_64: str | None = None,
     sha256_arm64: str | None = None,
+    deb_arch: str | None = None,
+    deb_depends: str | None = None,
+    deb_installed_size: str | int | None = None,
 ) -> str:
     if target not in TARGETS:
         raise RenderError(f"unknown target {target!r}; choose from {', '.join(sorted(TARGETS))}")
@@ -135,6 +169,14 @@ def render(
     values = {"@VERSION@": validate_version(version)}
     if "@CHANGELOG@" in sentinels:
         values["@CHANGELOG@"] = changelog_entry(version, now)
+    if "@ARCH@" in sentinels:
+        if deb_arch is None or deb_depends is None or deb_installed_size is None:
+            raise RenderError(f"{path} requires --deb-arch, --deb-depends, and --deb-installed-size")
+        values["@ARCH@"] = validate_deb_arch(deb_arch)
+        values["@SHLIBS_DEPENDS@"] = validate_deb_depends(deb_depends)
+        values["@INSTALLED_SIZE@"] = validate_deb_installed_size(deb_installed_size)
+    elif deb_arch is not None or deb_depends is not None or deb_installed_size is not None:
+        raise RenderError(f"{path} does not accept --deb-* arguments")
     if "@SHA256@" in sentinels:
         if sha256_x86_64 is not None or sha256_arm64 is not None:
             raise RenderError(f"{path} takes --sha256 only, not per-architecture checksums")
@@ -203,13 +245,21 @@ def self_test() -> None:
         lambda: render("scoop", "1.2.3", FAKE_SHA256),
         lambda: render("scoop", "1.2.3", sha256_x86_64=FAKE_SHA256),
         lambda: render("brew", "1.2.3", FAKE_SHA256, sha256_x86_64=FAKE_SHA256),
+        lambda: render("deb-control", "1.2.3"),
+        lambda: render("deb-control", "1.2.3", deb_arch="i386", deb_depends="libc6", deb_installed_size=10),
+        lambda: render("deb-control", "1.2.3", deb_arch="amd64", deb_depends="   ", deb_installed_size=10),
+        lambda: render("deb-control", "1.2.3", deb_arch="amd64", deb_depends="libc6\nfoo", deb_installed_size=10),
+        lambda: render("deb-control", "1.2.3", deb_arch="amd64", deb_depends="@VERSION@", deb_installed_size=10),
+        lambda: render("deb-control", "1.2.3", deb_arch="amd64", deb_depends="libc6", deb_installed_size=0),
+        lambda: render("deb-control", "1.2.3", FAKE_SHA256, deb_arch="amd64", deb_depends="libc6", deb_installed_size=10),
+        lambda: render("copr", "1.2.3", deb_arch="amd64"),
     ):
         try:
             fn()
         except RenderError:
             pass
         else:
-            raise AssertionError("render accepted mismatched checksum arguments")
+            raise AssertionError("render accepted invalid deb or checksum arguments")
 
     # 2026-10-05 was a Monday; rpm rejects a changelog whose weekday does not match the date.
     assert changelog_entry("1.2.3", now=1791201600.0).startswith("* Mon Oct 05 2026 ")
@@ -228,6 +278,17 @@ def self_test() -> None:
                 sha256_arm64=FAKE_SHA256_ARM,
             )
             assert FAKE_SHA256 in rendered and FAKE_SHA256_ARM in rendered
+        elif "@ARCH@" in sentinels:
+            rendered = render(
+                target,
+                "0.0.1",
+                deb_arch="amd64",
+                deb_depends="libc6 (>= 2.34), libgcc-s1 (>= 4.2)",
+                deb_installed_size=1234,
+            )
+            assert "Version: 0.0.1-1" in rendered
+            assert "Architecture: amd64" in rendered
+            assert "Installed-Size: 1234" in rendered
         else:
             rendered = render(target, "0.0.1", FAKE_SHA256 if "@SHA256@" in sentinels else None)
         assert "0.0.1" in rendered and not SENTINEL_RE.search(rendered)
@@ -255,6 +316,9 @@ def main() -> int:
     ap.add_argument("--sha256", help="digest of the source tarball, for targets that pin one")
     ap.add_argument("--sha256-x86-64", help="digest of the x86_64 Windows archive (scoop only)")
     ap.add_argument("--sha256-arm64", help="digest of the arm64 Windows archive (scoop only)")
+    ap.add_argument("--deb-arch", choices=DEB_ARCHES, help="Debian architecture (deb-control only)")
+    ap.add_argument("--deb-depends", help="Depends list from dpkg-shlibdeps (deb-control only)")
+    ap.add_argument("--deb-installed-size", help="Installed-Size in KiB (deb-control only)")
     ap.add_argument("--out", help="write here instead of stdout")
     ap.add_argument("--self-test", action="store_true")
     args = ap.parse_args()
@@ -266,7 +330,7 @@ def main() -> int:
             print(cargo_version((REPO_ROOT / "Cargo.toml").read_text(encoding="utf-8")))
         elif args.target:
             version = args.version
-            if not version and args.target == "copr":
+            if not version and args.target in ("copr", "deb-control"):
                 version = cargo_version((REPO_ROOT / "Cargo.toml").read_text(encoding="utf-8"))
             if not version:
                 raise RenderError("--version is required with --target")
@@ -276,9 +340,15 @@ def main() -> int:
                 args.sha256,
                 sha256_x86_64=args.sha256_x86_64,
                 sha256_arm64=args.sha256_arm64,
+                deb_arch=args.deb_arch,
+                deb_depends=args.deb_depends,
+                deb_installed_size=args.deb_installed_size,
             )
             if args.out:
-                Path(args.out).write_text(text, encoding="utf-8")
+                out = Path(args.out)
+                out.parent.mkdir(parents=True, exist_ok=True)
+                with out.open("w", encoding="utf-8", newline="\n") as fh:
+                    fh.write(text)
             else:
                 sys.stdout.write(text)
         else:

@@ -45,6 +45,7 @@ jobs:
           python3 scripts/gate_conformance.py --self-test
           python3 scripts/gate_conformance.py Justfile
           python3 scripts/render_packaging.py --self-test
+          python3 scripts/build_deb.py --self-test
           python3 scripts/publish_packaging.py --self-test
           python3 scripts/copr_check.py --self-test
           python3 scripts/copr_check.py
@@ -106,7 +107,7 @@ jobs:
           set -euo pipefail
           cargo run --quiet -- --version
           cargo run --quiet -- --help > /dev/null
-          for shell in bash zsh fish; do
+          for shell in bash zsh fish nushell; do
             out=$(cargo run --quiet -- --completions "$shell")
             [ -n "$out" ] || { echo "no $shell completions"; exit 1; }
           done

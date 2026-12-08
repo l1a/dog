@@ -130,7 +130,7 @@ Packages are published with each release.
 
 ### Downloads
 
-Binary downloads of dog are available from [the releases section on GitHub](https://github.com/l1a/dog/releases/) for Linux, macOS and Windows, on x86_64 and ARM64 (older releases have x86_64 only). Each archive contains the executable, the manual page, shell completions, and the licence, and every release has a `SHA256SUMS` file.
+Binary archives (tarballs/zips), distro-agnostic `.rpm` packages (AlmaLinux 9+, glibc 2.34+, `x86_64` and `aarch64`), and `.deb` packages (Ubuntu 22.04+, Debian 12+, glibc 2.35+, `amd64` and `arm64`) are available from [the releases section on GitHub](https://github.com/l1a/dog/releases/), accompanied by `SHA256SUMS`. Each archive or system package installs the `dog` executable, manual page (`dog.1`), shell completions (bash, zsh, fish, nushell — plus PowerShell and elvish in the tarballs/zips), README, and licence.
 
 
 ### Compilation
