@@ -9,7 +9,6 @@ categories = ["command-line-utilities", "network-programming"]
 keywords = ["dns", "dig", "dns-over-https", "dns-over-tls", "resolver"]
 edition = "2018"
 repository = "https://github.com/l1a/dog"
-homepage = "https://github.com/l1a/dog"
 readme = "README.md"
 exclude = [
     "/.github", "/.copr", "/packaging", "/scripts", "/templates",
@@ -21,7 +20,7 @@ exclude = [
     "/.claude", "/WIP.md",
 ]
 license = "GPL-3.0-or-later"
-version = "0.10.0"
+version = "0.10.1"
 
 
 [[bin]]
