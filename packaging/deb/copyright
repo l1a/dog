@@ -1,0 +1,15 @@
+Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
+Upstream-Name: dog
+Upstream-Contact: Ken Tobias <634380+l1a@users.noreply.github.com>
+Source: https://github.com/l1a/dog
+
+Files: *
+Copyright: 2026 l1a and contributors (original code: Benjamin Sago)
+License: GPL-3.0-or-later
+ This program is free software: you can redistribute it and/or modify
+ it under the terms of the GNU General Public License as published by
+ the Free Software Foundation, either version 3 of the License, or
+ (at your option) any later version.
+ .
+ On Debian systems, the full text of the GNU General Public License
+ version 3 can be found in `/usr/share/common-licenses/GPL-3`.

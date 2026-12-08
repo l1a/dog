@@ -173,12 +173,16 @@ lint: clippy
 check: fmt-check clippy standard-check man-check packaging-check scripts-check text-check wip-check
     @echo "All checks passed."
 
-# check the packaging templates, COPR invariants, Scoop template, and metadata agreement
-packaging-check: render-check copr-check scoop-check metadata-check
+# check the packaging templates, COPR invariants, DEB builder, Scoop template, and metadata agreement
+packaging-check: render-check copr-check deb-check scoop-check metadata-check
 
 # run the packaging renderer's self-test
 render-check:
     @"{{PY}}" scripts/render_packaging.py --self-test
+
+# verify the Debian package assembler's offline unit tests
+deb-check:
+    @"{{PY}}" scripts/build_deb.py --self-test
 
 # verify packaging/copr/dog.spec, .copr/Makefile, and .github/workflows/copr.yml invariants
 copr-check:
@@ -197,6 +201,7 @@ copr-render:
 # run the self-tests of every project script, and check the project description agrees everywhere
 scripts-check:
     @"{{PY}}" scripts/render_packaging.py --self-test
+    @"{{PY}}" scripts/build_deb.py --self-test
     @"{{PY}}" scripts/publish_packaging.py --self-test
     @"{{PY}}" scripts/copr_check.py --self-test
     @"{{PY}}" scripts/scoop_check.py --self-test

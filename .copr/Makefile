@@ -33,6 +33,7 @@ srpm:
 	dnf -y install rpm-build python3 git
 	rm -rf $(BUILD)
 	mkdir -p $(BUILD) $(outdir)
+	set -e; \
 	V=$$(python3 $(RENDER) --print-version); \
 	echo "version from Cargo.toml: $$V"; \
 	python3 $(RENDER) --target copr --version "$$V" --out $(BUILD)/dog.spec; \

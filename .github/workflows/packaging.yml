@@ -11,6 +11,7 @@ on:
       - '.copr/**'
       - 'scripts/*_check.py'
       - 'scripts/render_packaging.py'
+      - 'scripts/build_deb.py'
       - 'scripts/publish_packaging.py'
       - 'man/**'
       - 'Cargo.toml'
@@ -25,6 +26,7 @@ on:
       - '.copr/**'
       - 'scripts/*_check.py'
       - 'scripts/render_packaging.py'
+      - 'scripts/build_deb.py'
       - 'scripts/publish_packaging.py'
       - 'man/**'
       - 'Cargo.toml'
@@ -51,6 +53,7 @@ jobs:
 
       - run: |
           python3 scripts/render_packaging.py --self-test
+          python3 scripts/build_deb.py --self-test
           python3 scripts/publish_packaging.py --self-test
           python3 scripts/copr_check.py --self-test
           python3 scripts/copr_check.py
@@ -102,12 +105,214 @@ jobs:
           for f in /usr/bin/dog /usr/share/man/man1/dog.1.gz \
                    /usr/share/bash-completion/completions/dog \
                    /usr/share/zsh/site-functions/_dog \
-                   /usr/share/fish/vendor_completions.d/dog.fish; do
+                   /usr/share/fish/vendor_completions.d/dog.fish \
+                   /usr/share/nushell/vendor/autoload/50dog-completions.nu \
+                   /usr/share/licenses/dog/LICENSE \
+                   /usr/share/doc/dog/README.md; do
             rpm -qlp "$rpm" | grep -qx "$f" || { echo "::error::the RPM is missing $f"; exit 1; }
           done
           rpm -ivh --nodeps --nosignature "$rpm"
           version=$(python3 scripts/render_packaging.py --print-version)
           dog --version | tee /dev/stderr | grep -q "v$version"
+
+  rpm:
+    name: Binary RPM (AlmaLinux 9)
+    runs-on: ubuntu-latest
+    container: almalinux:9
+    defaults:
+      run:
+        shell: bash
+    timeout-minutes: 45
+    steps:
+      - name: Install system dependencies
+        run: |
+          set -euo pipefail
+          dnf -y install git make rpm-build python3 rust cargo gcc binutils
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Trust checkout directory
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
+      - name: Build SRPM and distro-agnostic RPM
+        run: |
+          set -euo pipefail
+          make -f .copr/Makefile srpm outdir=/tmp/srpm
+          rpmbuild --rebuild --define 'dist %{nil}' /tmp/srpm/*.src.rpm
+
+      - name: Verify payload, install, and run
+        run: |
+          set -euo pipefail
+          ver=$(python3 scripts/render_packaging.py --print-version)
+          top=$(rpm --eval '%{_topdir}')
+          rpm=$(find "$top/RPMS" -name "dog-${ver}-1.x86_64.rpm" -print -quit)
+          [ -n "$rpm" ] || { echo "::error::no dog-${ver}-1.x86_64.rpm under $top/RPMS"; exit 1; }
+          rpm -qlp "$rpm" > /tmp/rpm-files.txt
+          cat /tmp/rpm-files.txt
+          for f in \
+            /usr/bin/dog \
+            /usr/share/man/man1/dog.1.gz \
+            /usr/share/bash-completion/completions/dog \
+            /usr/share/zsh/site-functions/_dog \
+            /usr/share/fish/vendor_completions.d/dog.fish \
+            /usr/share/nushell/vendor/autoload/50dog-completions.nu \
+            /usr/share/licenses/dog/LICENSE \
+            /usr/share/doc/dog/README.md; do
+            grep -qx "$f" /tmp/rpm-files.txt || { echo "::error::RPM missing $f"; exit 1; }
+          done
+
+          dnf -y install "$rpm"
+          ver_out=$(dog --version)
+          echo "$ver_out"
+          case "$ver_out" in *"$ver"*) ;; *) echo "::error::dog --version missing $ver"; exit 1 ;; esac
+
+          readelf -lW /usr/bin/dog > /tmp/elf.txt
+          if grep -E 'GNU_STACK.*RWE' /tmp/elf.txt; then
+            echo "::error::/usr/bin/dog has executable GNU_STACK"
+            exit 1
+          fi
+          mkdir -p /tmp/rpm-out
+          cp "$rpm" /tmp/rpm-out/
+
+      - name: Upload built RPM for Fedora/SELinux check
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: verify-rpm-x86_64
+          path: /tmp/rpm-out/*.rpm
+
+  rpm-fedora-selinux:
+    name: RPM Cross-Distro & SELinux (Fedora)
+    needs: rpm
+    runs-on: ubuntu-latest
+    container: fedora:latest
+    defaults:
+      run:
+        shell: bash
+    timeout-minutes: 15
+    steps:
+      - name: Download built RPM
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: verify-rpm-x86_64
+          path: /tmp/rpm-in
+
+      - name: Install SELinux tools, rpmlint, and RPM
+        run: |
+          set -euo pipefail
+          rpm=$(find /tmp/rpm-in -name 'dog-*-1.x86_64.rpm' -print -quit)
+          [ -n "$rpm" ] || { echo "::error::missing verify RPM"; exit 1; }
+          ver=$(rpm -qp --qf '%{VERSION}' "$rpm")
+          [ -n "$ver" ] || { echo "::error::could not query version from $rpm"; exit 1; }
+          dnf -y --setopt=install_weak_deps=False install policycoreutils selinux-policy-targeted rpmlint
+          printf 'Filters = ["spelling-error"]\n' > /tmp/rpmlint.toml
+          rpmlint -c /tmp/rpmlint.toml "$rpm"
+          dnf -y --setopt=tsflags= install "$rpm"
+          ver_out=$(dog --version)
+          echo "$ver_out"
+          case "$ver_out" in *"$ver"*) ;; *) echo "::error::dog --version missing $ver"; exit 1 ;; esac
+
+          ctx=$(matchpathcon -n /usr/bin/dog)
+          echo "/usr/bin/dog -> $ctx"
+          case "$ctx" in *:bin_t:*) ;; *) echo "::error::unexpected SELinux context for /usr/bin/dog: $ctx"; exit 1 ;; esac
+
+          test -f /usr/share/man/man1/dog.1.gz
+          ctx=$(matchpathcon -n /usr/share/man/man1/dog.1.gz)
+          echo "/usr/share/man/man1/dog.1.gz -> $ctx"
+          case "$ctx" in *:man_t:*) ;; *) echo "::error::unexpected SELinux context for man page: $ctx"; exit 1 ;; esac
+
+          for p in \
+            /usr/share/bash-completion/completions/dog \
+            /usr/share/zsh/site-functions/_dog \
+            /usr/share/fish/vendor_completions.d/dog.fish \
+            /usr/share/nushell/vendor/autoload/50dog-completions.nu \
+            /usr/share/licenses/dog/LICENSE \
+            /usr/share/doc/dog/README.md; do
+            test -f "$p"
+            ctx=$(matchpathcon -n "$p")
+            echo "$p -> $ctx"
+            case "$ctx" in *:usr_t:*) ;; *) echo "::error::unexpected SELinux context for $p: $ctx"; exit 1 ;; esac
+          done
+
+  deb:
+    name: DEB Package (Ubuntu 22.04)
+    runs-on: ubuntu-latest
+    container: ubuntu:22.04
+    defaults:
+      run:
+        shell: bash
+    timeout-minutes: 45
+    steps:
+      - name: Install system dependencies
+        run: |
+          set -euo pipefail
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            git curl ca-certificates build-essential dpkg-dev python3 binutils lintian zsh
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Trust checkout directory
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
+      - name: Install Rust toolchain
+        run: |
+          set -euo pipefail
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs -o /tmp/rustup-init.sh
+          sh /tmp/rustup-init.sh -y --default-toolchain stable --profile minimal
+          rm -f /tmp/rustup-init.sh
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          "$HOME/.cargo/bin/cargo" --version
+          "$HOME/.cargo/bin/rustc" --version
+
+      - name: Build release binary and DEB
+        run: |
+          set -euo pipefail
+          cargo build --release --locked
+          python3 scripts/build_deb.py --arch amd64 --out-dir /tmp/deb
+
+      - name: Lint, install, and verify DEB payload
+        run: |
+          set -euo pipefail
+          ver=$(python3 scripts/render_packaging.py --print-version)
+          deb="/tmp/deb/dog_${ver}-1_amd64.deb"
+          [ -f "$deb" ] || { echo "::error::missing $deb"; exit 1; }
+          lintian --fail-on error,warning --suppress-tags initial-upload-closes-no-bugs "$deb"
+
+          DEBIAN_FRONTEND=noninteractive apt-get install -y \
+            -o Dpkg::Options::="--path-include=/usr/share/man/*" \
+            -o Dpkg::Options::="--path-include=/usr/share/doc/*" \
+            "$deb"
+          ver_out=$(dog --version)
+          echo "$ver_out"
+          case "$ver_out" in *"$ver"*) ;; *) echo "::error::dog --version missing $ver"; exit 1 ;; esac
+
+          readelf -lW /usr/bin/dog > /tmp/elf.txt
+          if grep -E 'GNU_STACK.*RWE' /tmp/elf.txt; then
+            echo "::error::/usr/bin/dog has executable GNU_STACK"
+            exit 1
+          fi
+
+          gunzip -c /usr/share/man/man1/dog.1.gz > /tmp/dog.1
+          th=$(grep -m1 '^\.TH' /tmp/dog.1)
+          echo "dog.1 TH: $th"
+          case "$th" in
+            *'$'*) echo "::error::dog.1 .TH contains literal \$"; exit 1 ;;
+          esac
+
+          for f in \
+            /usr/share/bash-completion/completions/dog \
+            /usr/share/zsh/vendor-completions/_dog \
+            /usr/share/fish/vendor_completions.d/dog.fish \
+            /usr/share/nushell/vendor/autoload/50dog-completions.nu \
+            /usr/share/doc/dog/copyright \
+            /usr/share/doc/dog/README.md \
+            /usr/share/doc/dog/changelog.Debian.gz; do
+            test -s "$f" || { echo "::error::missing or empty installed file: $f"; exit 1; }
+          done
+
+          zsh -c 'print -l $fpath' > /tmp/zsh-fpath.txt
+          grep -qx '/usr/share/zsh/vendor-completions' /tmp/zsh-fpath.txt \
+            || { echo "::error::Ubuntu zsh fpath missing /usr/share/zsh/vendor-completions"; cat /tmp/zsh-fpath.txt; exit 1; }
 
   aur:
     name: AUR (Arch)
