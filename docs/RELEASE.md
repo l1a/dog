@@ -47,5 +47,5 @@ Loaded on demand before tagging, publishing, updating `README.md`/`packaging/met
 
 ---
 
-## 5. `Claude Code Review` Workflow (`v0.9.4`)
-Hardened `claude-code-review.yml` + `.claude/commands/ci-code-review.md` (`v0.9.4`, aligned with `retch`/`etr`/`rusticprofile`). Keep `CLAUDE_CODE_OAUTH_TOKEN` synced in Actions & Dependabot secrets. See `~/.agents/docs/ops/rust-ci-packaging.md` §1.
+## 5. `Claude Code Review` Workflow (`v0.10.3`)
+Hardened `claude-code-review.yml` + `.claude/commands/ci-code-review.md` (`v0.9.4`, updated in `v0.10.3` for quota resilience, aligned with `retch`/`etr`/`rusticprofile`). Keep `CLAUDE_CODE_OAUTH_TOKEN` synced in Actions & Dependabot secrets. Concurrency cancels superseded PR runs, draft PRs are skipped, and `scripts/claude_review_report.py` downgrades verified quota/rate-limit exhaustion (`is_error: true`) to a `::warning` while failing closed on all other errors; `just merge-pr` uses `scripts/cursor_quota.py` to exempt only verified Cursor quota notices and quota check failures. See `~/.agents/docs/ops/rust-ci-packaging.md` §1.
