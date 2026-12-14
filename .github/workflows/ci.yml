@@ -58,6 +58,8 @@ jobs:
           python3 scripts/text_check.py --self-test
           python3 scripts/text_check.py
           python3 scripts/reset_wip.py --self-test
+          python3 scripts/claude_review_report.py --self-test
+          python3 scripts/cursor_quota.py --self-test
 
       - name: Check formatting
         run: cargo fmt -- --check

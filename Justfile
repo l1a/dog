@@ -211,6 +211,8 @@ scripts-check:
     @"{{PY}}" scripts/metadata_check.py --self-test
     @"{{PY}}" scripts/github_metadata.py --self-test
     @"{{PY}}" scripts/metadata_check.py
+    @"{{PY}}" scripts/claude_review_report.py --self-test
+    @"{{PY}}" scripts/cursor_quota.py --self-test
 
 # check that every copy of the project description agrees with packaging/metadata.toml
 metadata-check:
@@ -499,7 +501,8 @@ merge-pr:
     [ "$BRANCH" = "master" ] && { echo "Error: already on master."; exit 1; }
     PR=$(gh pr view "$BRANCH" --repo l1a/dog --json number --jq .number) \
         || { echo "Error: no pull request found for branch $BRANCH in l1a/dog."; exit 1; }
-    [ "$(gh pr view "$PR" --repo l1a/dog --json headRefOid --jq .headRefOid)" = "$(git rev-parse HEAD)" ] \
+    HEAD_SHA=$(git rev-parse HEAD)
+    [ "$(gh pr view "$PR" --repo l1a/dog --json headRefOid --jq .headRefOid)" = "$HEAD_SHA" ] \
         || { echo "Error: the PR head is not your local HEAD. Push first, then wait for CI on that commit."; exit 1; }
 
     STATES=$(gh pr view "$PR" --repo l1a/dog --json statusCheckRollup \
@@ -508,17 +511,19 @@ merge-pr:
         echo "Error: no checks have reported for this commit. That is not the same as passing." >&2
         exit 1
     fi
-    if echo "$STATES" | grep -qE 'FAILURE|TIMED_OUT|CANCELLED|ACTION_REQUIRED'; then
-        echo "Error: CI has failing checks on this branch:" >&2
-        gh pr checks "$PR" --repo l1a/dog >&2 || true
-        exit 1
-    fi
     if echo "$STATES" | grep -qE 'PENDING|QUEUED|IN_PROGRESS|WAITING|REQUESTED|""'; then
         echo "Error: CI checks are still running on this branch. Wait for them to finish." >&2
         gh pr checks "$PR" --repo l1a/dog >&2 || true
         exit 1
     fi
-    if ! printf '%s' "$STATES" | tr -d '[:space:]' | grep -qE '^\["(SUCCESS|NEUTRAL)"(,"(SUCCESS|NEUTRAL)")*\]$'; then
+    if echo "$STATES" | grep -qE 'FAILURE|TIMED_OUT|CANCELLED|ACTION_REQUIRED'; then
+        if ! gh pr view "$PR" --repo l1a/dog --json statusCheckRollup \
+            | "{{PY}}" scripts/cursor_quota.py --check-failure-exempt --repo l1a/dog --sha "$HEAD_SHA" --pr "$PR"; then
+            echo "Error: CI has failing checks on this branch:" >&2
+            gh pr checks "$PR" --repo l1a/dog >&2 || true
+            exit 1
+        fi
+    elif ! printf '%s' "$STATES" | tr -d '[:space:]' | grep -qE '^\["(SUCCESS|NEUTRAL)"(,"(SUCCESS|NEUTRAL)")*\]$'; then
         echo "Error: Not all checks concluded SUCCESS or NEUTRAL on this branch:" >&2
         gh pr checks "$PR" --repo l1a/dog >&2 || true
         exit 1
@@ -527,21 +532,16 @@ merge-pr:
         || { echo "Error: the PR is not mergeable (conflicts, or GitHub is still working it out)."; exit 1; }
     echo "CI is green on every check."
 
-    if ! UNRESOLVED=$(gh api graphql -F owner='l1a' -F name='dog' -F pr="$PR" \
-        -f query='query($owner: String!, $name: String!, $pr: Int!) { repository(owner: $owner, name: $name) { pullRequest(number: $pr) { reviewThreads(first: 100) { pageInfo { hasNextPage } nodes { isResolved } } latestReviews(first: 100) { pageInfo { hasNextPage } nodes { state } } comments(first: 100) { pageInfo { hasNextPage } nodes { author { login } } } } } }' \
-        --jq 'if .data.repository.pullRequest == null then error("missing pullRequest") else ([.data.repository.pullRequest.reviewThreads.nodes[] | select(.isResolved == false)] | length) + ([.data.repository.pullRequest.latestReviews.nodes[] | select(.state == "CHANGES_REQUESTED")] | length) + ([.data.repository.pullRequest.comments.nodes[] | select((.author.login // "") | test("^(claude|cursor|github-advanced-security|codeql)"; "i"))] | length) + (if .data.repository.pullRequest.reviewThreads.pageInfo.hasNextPage or .data.repository.pullRequest.latestReviews.pageInfo.hasNextPage or .data.repository.pullRequest.comments.pageInfo.hasNextPage then 1 else 0 end) end') \
-        || ! [[ "$UNRESOLVED" =~ ^[0-9]+$ ]]; then
+    REVIEW_ARGS=(--check-reviews --pr "$PR")
+    if [ "${MERGE_ALLOW_COMMENTS:-}" = "1" ]; then
+        REVIEW_ARGS+=(--allow-comments)
+    fi
+    if ! REVIEW_JSON=$(gh api graphql -F owner='l1a' -F name='dog' -F pr="$PR" \
+        -f query='query($owner: String!, $name: String!, $pr: Int!) { repository(owner: $owner, name: $name) { pullRequest(number: $pr) { reviewThreads(first: 100) { pageInfo { hasNextPage } nodes { isResolved path line comments(first: 1) { nodes { author { login } body } } } } latestReviews(first: 100) { pageInfo { hasNextPage } nodes { state author { login } body } } comments(first: 100) { pageInfo { hasNextPage } nodes { author { login } body } } } } }'); then
         echo "Error: Could not query review/scanner feedback for PR #${PR}." >&2
         exit 1
     fi
-    if [ "${UNRESOLVED}" != "0" ] && [ "${MERGE_ALLOW_COMMENTS:-}" != "1" ]; then
-        echo "Error: PR #${PR} has ${UNRESOLVED} unaddressed review/scanner finding(s) (e.g. Claude Code Review, Cursor Bugbot, Cursor Security Agent, CodeQL):" >&2
-        gh api graphql -F owner='l1a' -F name='dog' -F pr="$PR" \
-            -f query='query($owner: String!, $name: String!, $pr: Int!) { repository(owner: $owner, name: $name) { pullRequest(number: $pr) { reviewThreads(first: 100) { nodes { isResolved path line comments(first: 1) { nodes { author { login } body } } } } latestReviews(first: 100) { nodes { state author { login } body } } comments(first: 100) { nodes { author { login } body } } } } }' \
-            --jq '((.data.repository.pullRequest.reviewThreads.nodes[] | select(.isResolved == false) | "  - [thread:\(.comments.nodes[0].author.login // "?")] \(.path):\(.line // "?"): \((.comments.nodes[0].body // "") | split("\n")[0])"), (.data.repository.pullRequest.latestReviews.nodes[] | select(.state == "CHANGES_REQUESTED") | "  - [review:\(.author.login // "?")] CHANGES_REQUESTED: \((.body // "") | split("\n")[0])"), (.data.repository.pullRequest.comments.nodes[] | select((.author.login // "") | test("^(claude|cursor|github-advanced-security|codeql)"; "i")) | "  - [comment:\(.author.login // "?")] \((.body // "") | split("\n")[0])"))' >&2
-        echo "Inspect and address all findings first, or re-run with MERGE_ALLOW_COMMENTS=1 once verified." >&2
-        exit 1
-    fi
+    printf '%s' "$REVIEW_JSON" | "{{PY}}" scripts/cursor_quota.py "${REVIEW_ARGS[@]}"
 
     gh pr merge "$PR" --repo l1a/dog --merge
     git checkout master

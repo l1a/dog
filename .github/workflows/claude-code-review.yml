@@ -43,9 +43,17 @@ on:
 permissions:
   contents: read
 
+# Cancel superseded reviews when a new commit is pushed to the same PR so rapid
+# pushes do not burn quota on stale commits.
+concurrency:
+  group: claude-code-review-${{ inputs.pr || github.event.pull_request.number }}
+  cancel-in-progress: true
+
 jobs:
   claude-review:
-    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)
     runs-on: ubuntu-latest
 
     permissions:
@@ -208,6 +216,9 @@ jobs:
 
       - name: Run Claude Code Review
         id: claude-review
+        # Allow the report step below to downgrade quota/rate-limit exhaustion to a
+        # warning while still failing closed on every non-quota failure.
+        continue-on-error: true
         uses: anthropics/claude-code-action@d305b0f28abc435c6c13fb5a49abec683fbfc74f # v1
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
@@ -232,96 +243,16 @@ jobs:
           use_sticky_comment: false
 
       - name: Report whether the review actually ran
-        if: always()
+        if: always() && (steps.claude-review.outcome == 'success' || steps.claude-review.outcome == 'failure')
         env:
           EXECUTION_FILE: ${{ steps.claude-review.outputs.execution_file }}
+          STEP_OUTCOME: ${{ steps.claude-review.outcome }}
         run: |
-          set -uo pipefail
-          {
-            echo "### Claude Code Review"
-            echo
-            if [ -z "${EXECUTION_FILE:-}" ] || [ ! -f "${EXECUTION_FILE:-}" ]; then
-              echo "**The review did NOT run.** No execution output was produced."
-              echo
-              echo "The usual cause is the action's workflow-validation check, which skips"
-              echo "with a \`success\` conclusion when this workflow file differs from the"
-              echo "copy on the default branch — so any PR editing it gets no review."
-              echo "Search the job log for \`Workflow validation failed\` to confirm."
-            else
-              python3 - "$EXECUTION_FILE" <<'PYEOF'
-          import json, re, sys
-
-          def redact_secrets(value: str) -> str:
-              # Mirror claude-code-action's redactSecrets + Authorization headers so
-              # raw execution_file output cannot disclose credentials into logs or
-              # GITHUB_STEP_SUMMARY.
-              patterns = [
-                  (r"gh[pousr]_[A-Za-z0-9]{20,}", "[REDACTED_GITHUB_TOKEN]"),
-                  (r"github_pat_[A-Za-z0-9_]{11,255}", "[REDACTED_GITHUB_TOKEN]"),
-                  (r"sk-ant-[A-Za-z0-9_-]{16,}", "[REDACTED_ANTHROPIC_KEY]"),
-                  (r"(?:AKIA|ASIA)[A-Z0-9]{16}", "[REDACTED_AWS_KEY_ID]"),
-                  (r"xox[abpsr]-[A-Za-z0-9-]{10,}", "[REDACTED_SLACK_TOKEN]"),
-                  (r"eyJ[A-Za-z0-9_-]{10,2000}\.eyJ[A-Za-z0-9_-]{10,4000}\.[A-Za-z0-9_-]{10,2000}", "[REDACTED_JWT]"),
-                  (r"(?i)(authorization\s*:\s*(?:basic|bearer)\s+)\S+", r"\1[REDACTED]"),
-              ]
-              for pat, repl in patterns:
-                  value = re.sub(pat, repl, value)
-              return value
-
-          try:
-              data = json.load(open(sys.argv[1]))
-          except Exception as e:
-              print(f"**The review ran**, but its output could not be parsed ({e}).")
-              raise SystemExit(0)
-
-          candidates = data if isinstance(data, list) else [data]
-          result = next(
-              (c for c in reversed(candidates)
-               if isinstance(c, dict) and "num_turns" in c),
-              None,
-          )
-
-          if result is None:
-              print("**The review ran**, but produced no recognisable result record.")
-              raise SystemExit(0)
-
-          turns = result.get("num_turns", "?")
-          cost = result.get("total_cost_usd")
-          errored = result.get("is_error", False)
-
-          status = "completed with an error" if errored else "completed"
-          cost_text = f", ${cost:.2f}" if isinstance(cost, (int, float)) else ""
-          print(f"**The review ran** and {status} — {turns} turns{cost_text}.")
-          print()
-
-          # The session's own last word is the only thing that tells a full review
-          # apart from an early stop (closed, draft, already reviewed). Turn count
-          # and conclusion look the same either way: before this was printed, a
-          # month of 3-turn sessions read here as "found nothing to raise".
-          text = result.get("result")
-          if isinstance(text, str) and text.strip():
-              # The conclusion and the findings come LAST, and a dispatched run posts
-              # nothing else, so never cut the end. The job summary's limit is 1 MiB; keep
-              # well under it by dropping the START of an unusually long message.
-              text = redact_secrets(text.strip())
-              limit = 200_000
-              if len(text) > limit:
-                  text = text[-limit:]
-                  note = "… (the earlier part of a very long message is not shown)"
-              else:
-                  note = None
-              print("Final message from the review:")
-              print()
-              if note:
-                  print(f"> {note}")
-              for line in text.splitlines():
-                  print(f"> {line}" if line.strip() else ">")
-          else:
-              print("**No final message was recorded**, so whether a review happened is unknown.")
-          print()
-          print("A clean review posts nothing to the pull request; findings appear as")
-          print("inline comments. A dispatched run posts nothing at all: its findings are")
-          print("the final message above.")
-          PYEOF
-            fi
-          } | tee -a "$GITHUB_STEP_SUMMARY"
+          if [ -f scripts/claude_review_report.py ]; then
+            python3 scripts/claude_review_report.py
+          elif [ "$STEP_OUTCOME" = "failure" ]; then
+            echo "::error title=Claude Code Review failed::Review failed and scripts/claude_review_report.py is absent from the base branch."
+            exit 1
+          else
+            echo "::warning title=Claude Code Review report skipped::scripts/claude_review_report.py is not yet present on the base branch (expected on the PR introducing it)."
+          fi
