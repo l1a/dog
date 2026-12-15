@@ -1,24 +1,11 @@
 name: Packaging
 
-# Verifies the packaging templates. Not a required check, so it MAY use path filters (unlike
-# ci.yml): a PR that does not touch packaging has nothing for it to verify.
+# Verifies the packaging templates. Not a required check, so PRs use path filters
+# scoped strictly to packaging/build-wiring files while pushes to master always run in full.
 
 on:
   push:
     branches: [ master ]
-    paths:
-      - 'packaging/**'
-      - '.copr/**'
-      - 'scripts/*_check.py'
-      - 'scripts/render_packaging.py'
-      - 'scripts/build_deb.py'
-      - 'scripts/publish_packaging.py'
-      - 'man/**'
-      - 'Cargo.toml'
-      - 'Cargo.lock'
-      - 'Justfile'
-      - '.github/workflows/packaging.yml'
-      - '.github/workflows/copr.yml'
   pull_request:
     branches: [ master ]
     paths:
@@ -28,12 +15,10 @@ on:
       - 'scripts/render_packaging.py'
       - 'scripts/build_deb.py'
       - 'scripts/publish_packaging.py'
-      - 'man/**'
-      - 'Cargo.toml'
-      - 'Cargo.lock'
       - 'Justfile'
       - '.github/workflows/packaging.yml'
       - '.github/workflows/copr.yml'
+      - '.github/workflows/release.yml'
   workflow_dispatch:
 
 permissions:
