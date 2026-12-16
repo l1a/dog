@@ -18,19 +18,23 @@ env:
 
 jobs:
   verify:
-    name: Verify tag and lockfile
+    name: Verify tag, lints, and man page
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
         with:
           toolchain: stable
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
 
       - name: Tag matches Cargo.toml
         if: github.ref_type == 'tag'
         run: |
-          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
+          version=$(python3 scripts/render_packaging.py --print-version)
           tag="${GITHUB_REF_NAME#v}"
           base="${tag%%-*}"
           if [ "$base" != "$version" ]; then
@@ -42,22 +46,23 @@ jobs:
         run: |
           cargo metadata --locked --format-version 1 > /dev/null
           cargo install --locked mandown
+          python3 scripts/man_pages.py --self-test
           python3 scripts/man_pages.py --check
+          grep -q '^\.TH' man/dog.1
+          man -l man/dog.1 > /dev/null
 
-  ci:
-    name: CI
+      - name: Check formatting
+        run: cargo fmt -- --check
+
+      - name: Clippy
+        run: cargo clippy --locked --all-targets -- -D warnings
+
+  build-and-test:
+    name: Build and test (${{ matrix.suffix }})
     needs: verify
-    uses: ./.github/workflows/ci.yml
-    permissions:
-      contents: read
-      actions: read
-      pull-requests: read
-
-  build:
-    name: Build (${{ matrix.suffix }})
-    needs: ci
     runs-on: ${{ matrix.os }}
     container: ${{ matrix.container }}
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -73,6 +78,10 @@ jobs:
         run: dnf install -y git curl gcc make tar gzip
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Trust checkout directory (Fedora)
+        if: matrix.container
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
 
       - name: Install Rust toolchain (Fedora)
         if: matrix.container
@@ -91,10 +100,29 @@ jobs:
           toolchain: stable
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-        if: ${{ !matrix.container }}
 
       - name: Build release binary
         run: cargo build --release --locked
+
+      - name: Test release binary
+        run: cargo test --release --workspace --locked --verbose
+
+      - name: Smoke test release binary
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            bin="target/release/dog.exe"
+          else
+            bin="target/release/dog"
+          fi
+          "$bin" --version
+          "$bin" --help > /dev/null
+          for shell in bash zsh fish nushell; do
+            out=$("$bin" --completions "$shell")
+            [ -n "$out" ] || { echo "no $shell completions"; exit 1; }
+          done
+          DOG="$bin" bash scripts/smoke_dns.sh
 
       - name: Package (Linux and macOS)
         if: runner.os != 'Windows'
@@ -147,9 +175,10 @@ jobs:
 
   package-rpm:
     name: Package RPM (${{ matrix.arch }})
-    needs: ci
+    needs: verify
     runs-on: ${{ matrix.os }}
     container: almalinux:9
+    timeout-minutes: 45
     defaults:
       run:
         shell: bash
@@ -218,9 +247,10 @@ jobs:
 
   package-deb:
     name: Package DEB (${{ matrix.arch }})
-    needs: ci
+    needs: verify
     runs-on: ${{ matrix.os }}
     container: ubuntu:22.04
+    timeout-minutes: 45
     defaults:
       run:
         shell: bash
@@ -307,7 +337,7 @@ jobs:
   release:
     name: Publish release
     if: github.ref_type == 'tag'
-    needs: [build, package-rpm, package-deb]
+    needs: [build-and-test, package-rpm, package-deb]
     runs-on: ubuntu-latest
     permissions:
       contents: write
