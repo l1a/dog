@@ -1,0 +1,105 @@
+name: CI macOS
+
+# Overnight and on-demand macOS test suite. Runs a fast `ubuntu-latest` detect first so
+# `macos-latest` is only acquired when default-branch HEAD has not already passed (or when an
+# explicit `ref` / `force` is supplied via `workflow_dispatch`).
+
+on:
+  schedule:
+    - cron: '30 9 * * *'
+  workflow_dispatch:
+    inputs:
+      force:
+        description: 'Run even if HEAD already passed CI macOS'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-macos-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  detect:
+    name: Check if macOS CI is needed
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      should_run: ${{ steps.check.outputs.should_run }}
+    steps:
+      - name: Determine whether to run macOS CI
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          GITHUB_SHA: ${{ github.sha }}
+          GITHUB_REF_NAME: ${{ github.ref_name }}
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
+          INPUT_FORCE: ${{ inputs.force }}
+          DEFAULT_BRANCH: master
+        run: |
+          set -euo pipefail
+          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ] && { [ "$INPUT_FORCE" = "true" ] || [ "$GITHUB_REF_NAME" != "$DEFAULT_BRANCH" ]; }; then
+            echo "should_run=true" >> "$GITHUB_OUTPUT"
+            echo "Running CI macOS for ${GITHUB_REF_NAME} (${GITHUB_SHA})"
+            exit 0
+          fi
+
+          passed=$(gh api "repos/${GH_REPO}/actions/workflows/ci-macos.yml/runs?head_sha=${GITHUB_SHA}&status=completed&per_page=20" \
+            --jq '[.workflow_runs[] | select(.conclusion == "success")] | length' 2>/dev/null || echo 0)
+          if [ "${passed:-0}" -gt 0 ]; then
+            echo "HEAD ${GITHUB_SHA} already passed CI macOS; skipping macos-latest runner"
+            echo "should_run=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          echo "should_run=true" >> "$GITHUB_OUTPUT"
+          echo "Scheduled CI macOS for ${GITHUB_SHA}"
+
+  test:
+    name: Test (macos-aarch64)
+    needs: detect
+    if: needs.detect.outputs.should_run == 'true'
+    runs-on: macos-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          toolchain: stable
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+
+      - name: Build
+        run: cargo build --locked --verbose
+
+      - name: Run tests
+        run: cargo test --workspace --locked --verbose
+
+      - name: Smoke test the binary
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo run --quiet -- --version
+          cargo run --quiet -- --help > /dev/null
+          for shell in bash zsh fish nushell; do
+            out=$(cargo run --quiet -- --completions "$shell")
+            [ -n "$out" ] || { echo "no $shell completions"; exit 1; }
+          done
+
+      - name: Smoke test a real DNS query
+        shell: bash
+        run: bash scripts/smoke_dns.sh

@@ -1,0 +1,260 @@
+name: Release macOS
+
+# Overnight and on-demand backfill for `dog-<tag>-macos-aarch64.tar.gz`. `release.yml`
+# publishes Linux, Windows, RPM, DEB, and `SHA256SUMS` immediately on tag push; this workflow
+# checks on an `ubuntu-latest` detect whether the macOS archive is still missing before
+# acquiring a `macos-latest` runner.
+
+on:
+  schedule:
+    - cron: '0 9 * * *'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to backfill (defaults to latest non-draft release)'
+        required: false
+        default: ''
+        type: string
+      force:
+        description: 'Rebuild and re-upload even if macOS asset already exists'
+        required: false
+        default: false
+        type: boolean
+      dry_run:
+        description: 'Build and test on macOS without uploading release assets'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-macos
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  detect:
+    name: Check macOS release asset
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      should_build: ${{ steps.check.outputs.should_build }}
+      should_publish: ${{ steps.check.outputs.should_publish }}
+      tag: ${{ steps.check.outputs.tag }}
+      release_tag: ${{ steps.check.outputs.release_tag }}
+    steps:
+      - name: Inspect target release
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_FORCE: ${{ inputs.force }}
+          INPUT_DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          if [ "$INPUT_DRY_RUN" = "true" ]; then
+            {
+              echo "should_build=true"
+              echo "should_publish=false"
+              echo "tag=dev"
+              echo "release_tag="
+            } >> "$GITHUB_OUTPUT"
+            echo "Dry run requested on workflow ref"
+            exit 0
+          fi
+
+          if [ -n "$INPUT_TAG" ]; then
+            if ! printf '%s\n' "$INPUT_TAG" | grep -Eq '^v[0-9A-Za-z._-]+$'; then
+              echo "::error::Invalid tag input: $INPUT_TAG"
+              exit 1
+            fi
+            case "$INPUT_TAG" in
+              *..*)
+                echo "::error::Invalid tag input: $INPUT_TAG"
+                exit 1
+                ;;
+            esac
+            is_draft=$(gh release view "$INPUT_TAG" --json isDraft --jq .isDraft)
+            if [ "$is_draft" = "true" ]; then
+              echo "::error::Release $INPUT_TAG is a draft"
+              exit 1
+            fi
+            tag="$INPUT_TAG"
+          else
+            tag=$(gh release list --limit 20 --json tagName,isDraft --jq '[.[] | select(.isDraft | not)][0].tagName // ""')
+          fi
+
+          if [ -z "$tag" ]; then
+            echo "No published release found; skipping macOS build"
+            {
+              echo "should_build=false"
+              echo "should_publish=false"
+              echo "tag="
+              echo "release_tag="
+            } >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          assets=$(gh release view "$tag" --json assets --jq '.assets[].name')
+          if [ "$INPUT_FORCE" != "true" ]; then
+            for required in SHA256SUMS "dog-${tag}-linux-x86_64.tar.gz"; do
+              if ! printf '%s\n' "$assets" | grep -Fxq "$required"; then
+                echo "Release $tag is missing $required (main release.yml may still be running); skipping"
+                {
+                  echo "should_build=false"
+                  echo "should_publish=false"
+                  echo "tag=$tag"
+                  echo "release_tag=$tag"
+                } >> "$GITHUB_OUTPUT"
+                exit 0
+              fi
+            done
+          fi
+
+          expected="dog-${tag}-macos-aarch64.tar.gz"
+          if printf '%s\n' "$assets" | grep -Fxq "$expected" && [ "$INPUT_FORCE" != "true" ]; then
+            echo "Release $tag already has $expected; skipping macos-latest runner"
+            {
+              echo "should_build=false"
+              echo "should_publish=false"
+              echo "tag=$tag"
+              echo "release_tag=$tag"
+            } >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          {
+            echo "should_build=true"
+            echo "should_publish=true"
+            echo "tag=$tag"
+            echo "release_tag=$tag"
+          } >> "$GITHUB_OUTPUT"
+          echo "Scheduled macOS backfill for $tag"
+
+  build-and-test:
+    name: Build and test (macos-aarch64)
+    needs: detect
+    if: needs.detect.outputs.should_build == 'true'
+    runs-on: macos-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.detect.outputs.release_tag }}
+
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          toolchain: stable
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+
+      - name: Build release binary
+        run: cargo build --release --locked
+
+      - name: Test release binary
+        run: cargo test --release --workspace --locked --verbose
+
+      - name: Smoke test release binary
+        shell: bash
+        run: |
+          set -euo pipefail
+          bin="target/release/dog"
+          "$bin" --version
+          "$bin" --help > /dev/null
+          for shell in bash zsh fish nushell; do
+            out=$("$bin" --completions "$shell")
+            [ -n "$out" ] || { echo "no $shell completions"; exit 1; }
+          done
+          DOG="$bin" bash scripts/smoke_dns.sh
+
+      - name: Package (macOS)
+        shell: bash
+        env:
+          TARGET_TAG: ${{ needs.detect.outputs.tag }}
+        run: |
+          set -euo pipefail
+          name="dog-${TARGET_TAG}-macos-aarch64"
+          mkdir -p "dist/$name"/{bin,man,completions}
+          cp target/release/dog "dist/$name/bin/"
+          cp man/dog.1 "dist/$name/man/"
+          cp LICENSE README.md "dist/$name/"
+          bin=target/release/dog
+          "$bin" --completions bash       > "dist/$name/completions/dog.bash"
+          "$bin" --completions zsh        > "dist/$name/completions/_dog"
+          "$bin" --completions fish       > "dist/$name/completions/dog.fish"
+          "$bin" --completions powershell > "dist/$name/completions/_dog.ps1"
+          "$bin" --completions elvish     > "dist/$name/completions/dog.elv"
+          "$bin" --completions nushell    > "dist/$name/completions/dog.nu"
+          tar -czf "dist/$name.tar.gz" -C dist "$name"
+          rm -rf "dist/$name"
+          ls -l dist
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: release-macos
+          path: dist/*
+
+  publish:
+    name: Upload macOS asset and refresh SHA256SUMS
+    needs: [detect, build-and-test]
+    if: needs.detect.outputs.should_publish == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Download macOS artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: release-macos
+          path: dist
+
+      - name: Upload macOS asset and update SHA256SUMS
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.detect.outputs.tag }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          files=(dist/*)
+          if [ "${#files[@]}" -eq 0 ]; then
+            echo "::error::No macOS artifacts found in dist/"
+            exit 1
+          fi
+          gh release upload "$TAG" "${files[@]}" --clobber
+          mkdir -p sums
+          if ! gh release download "$TAG" --pattern SHA256SUMS --dir sums; then
+            : > sums/SHA256SUMS
+          fi
+          (cd dist && LC_ALL=C sha256sum -- * > ../sums/new.sha256)
+          python3 - <<'PY'
+          from pathlib import Path
+
+          entries = {}
+          for fname in ("sums/SHA256SUMS", "sums/new.sha256"):
+              p = Path(fname)
+              if not p.exists():
+                  continue
+              for raw in p.read_text(encoding="utf-8").splitlines():
+                  line = raw.strip()
+                  if not line:
+                      continue
+                  digest, name = line.split(None, 1)
+                  name = name.lstrip("*").removeprefix("./")
+                  entries[name] = digest
+          entries.pop("SHA256SUMS", None)
+          out = "".join(f"{entries[k]}  {k}\n" for k in sorted(entries))
+          Path("sums/SHA256SUMS").write_text(out, encoding="utf-8")
+          PY
+          cat sums/SHA256SUMS
+          gh release upload "$TAG" sums/SHA256SUMS --clobber

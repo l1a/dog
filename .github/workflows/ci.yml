@@ -79,7 +79,6 @@ jobs:
           - { name: linux-x86_64,    os: ubuntu-latest }
           - { name: linux-aarch64,   os: ubuntu-24.04-arm }
           - { name: fedora-x86_64,   os: ubuntu-latest, container: "fedora:latest" }
-          - { name: macos-aarch64,   os: macos-latest }
           - { name: windows-x86_64,  os: windows-latest }
           - { name: windows-aarch64, os: windows-11-arm }
     steps:

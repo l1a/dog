@@ -69,7 +69,6 @@ jobs:
         include:
           - { os: ubuntu-latest,    container: "fedora:latest", suffix: linux-x86_64 }
           - { os: ubuntu-24.04-arm, container: "fedora:latest", suffix: linux-aarch64 }
-          - { os: macos-latest,     suffix: macos-aarch64 }
           - { os: windows-latest,   suffix: windows-x86_64 }
           - { os: windows-11-arm,   suffix: windows-aarch64 }
     steps:
@@ -351,7 +350,10 @@ jobs:
       - name: Checksums
         working-directory: dist
         run: |
-          sha256sum -- * > SHA256SUMS
+          set -euo pipefail
+          rm -f SHA256SUMS
+          LC_ALL=C sha256sum -- * > ../SHA256SUMS
+          mv ../SHA256SUMS SHA256SUMS
           cat SHA256SUMS
 
       - name: Create release
