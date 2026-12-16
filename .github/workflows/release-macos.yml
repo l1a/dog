@@ -2,7 +2,7 @@ name: Release macOS
 
 # Overnight and on-demand backfill for `dog-<tag>-macos-aarch64.tar.gz`. `release.yml`
 # publishes Linux, Windows, RPM, DEB, and `SHA256SUMS` immediately on tag push; this workflow
-# checks on an `ubuntu-latest` preflight whether the macOS archive is still missing before
+# checks on an `ubuntu-latest` detect whether the macOS archive is still missing before
 # acquiring a `macos-latest` runner.
 
 on:
@@ -37,7 +37,7 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  preflight:
+  detect:
     name: Check macOS release asset
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -140,8 +140,8 @@ jobs:
 
   build-and-test:
     name: Build and test (macos-aarch64)
-    needs: preflight
-    if: needs.preflight.outputs.should_build == 'true'
+    needs: detect
+    if: needs.detect.outputs.should_build == 'true'
     runs-on: macos-latest
     timeout-minutes: 45
     permissions:
@@ -149,7 +149,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ needs.preflight.outputs.release_tag }}
+          ref: ${{ needs.detect.outputs.release_tag }}
 
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
         with:
@@ -179,7 +179,7 @@ jobs:
       - name: Package (macOS)
         shell: bash
         env:
-          TARGET_TAG: ${{ needs.preflight.outputs.tag }}
+          TARGET_TAG: ${{ needs.detect.outputs.tag }}
         run: |
           set -euo pipefail
           name="dog-${TARGET_TAG}-macos-aarch64"
@@ -205,8 +205,8 @@ jobs:
 
   publish:
     name: Upload macOS asset and refresh SHA256SUMS
-    needs: [preflight, build-and-test]
-    if: needs.preflight.outputs.should_publish == 'true'
+    needs: [detect, build-and-test]
+    if: needs.detect.outputs.should_publish == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -222,7 +222,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          TAG: ${{ needs.preflight.outputs.tag }}
+          TAG: ${{ needs.detect.outputs.tag }}
         run: |
           set -euo pipefail
           shopt -s nullglob

@@ -1,6 +1,6 @@
 name: CI macOS
 
-# Overnight and on-demand macOS test suite. Runs a fast `ubuntu-latest` preflight first so
+# Overnight and on-demand macOS test suite. Runs a fast `ubuntu-latest` detect first so
 # `macos-latest` is only acquired when default-branch HEAD has not already passed (or when an
 # explicit `ref` / `force` is supplied via `workflow_dispatch`).
 
@@ -26,7 +26,7 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  preflight:
+  detect:
     name: Check if macOS CI is needed
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -67,8 +67,8 @@ jobs:
 
   test:
     name: Test (macos-aarch64)
-    needs: preflight
-    if: needs.preflight.outputs.should_run == 'true'
+    needs: detect
+    if: needs.detect.outputs.should_run == 'true'
     runs-on: macos-latest
     timeout-minutes: 45
     permissions:
