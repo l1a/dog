@@ -25,11 +25,6 @@ on:
         required: false
         default: false
         type: boolean
-      ref:
-        description: 'Branch, tag, or SHA to build when dry_run is true'
-        required: false
-        default: ''
-        type: string
 
 permissions:
   contents: read
@@ -52,7 +47,7 @@ jobs:
       should_build: ${{ steps.check.outputs.should_build }}
       should_publish: ${{ steps.check.outputs.should_publish }}
       tag: ${{ steps.check.outputs.tag }}
-      ref: ${{ steps.check.outputs.ref }}
+      release_tag: ${{ steps.check.outputs.release_tag }}
     steps:
       - name: Inspect target release
         id: check
@@ -62,32 +57,16 @@ jobs:
           INPUT_TAG: ${{ inputs.tag }}
           INPUT_FORCE: ${{ inputs.force }}
           INPUT_DRY_RUN: ${{ inputs.dry_run }}
-          INPUT_REF: ${{ inputs.ref }}
-          GITHUB_REF_DEFAULT: ${{ github.ref }}
         run: |
           set -euo pipefail
           if [ "$INPUT_DRY_RUN" = "true" ]; then
-            target_ref="$GITHUB_REF_DEFAULT"
-            if [ -n "$INPUT_REF" ]; then
-              if ! printf '%s\n' "$INPUT_REF" | grep -Eq '^[A-Za-z0-9._/-]+$'; then
-                echo "::error::Invalid ref input: $INPUT_REF"
-                exit 1
-              fi
-              case "$INPUT_REF" in
-                -*|*..*)
-                  echo "::error::Invalid ref input: $INPUT_REF"
-                  exit 1
-                  ;;
-              esac
-              target_ref="$INPUT_REF"
-            fi
             {
               echo "should_build=true"
               echo "should_publish=false"
               echo "tag=dev"
-              echo "ref=$target_ref"
+              echo "release_tag="
             } >> "$GITHUB_OUTPUT"
-            echo "Dry run requested for ref $target_ref"
+            echo "Dry run requested on workflow ref"
             exit 0
           fi
 
@@ -118,7 +97,7 @@ jobs:
               echo "should_build=false"
               echo "should_publish=false"
               echo "tag="
-              echo "ref="
+              echo "release_tag="
             } >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -132,7 +111,7 @@ jobs:
                   echo "should_build=false"
                   echo "should_publish=false"
                   echo "tag=$tag"
-                  echo "ref=refs/tags/$tag"
+                  echo "release_tag=$tag"
                 } >> "$GITHUB_OUTPUT"
                 exit 0
               fi
@@ -146,7 +125,7 @@ jobs:
               echo "should_build=false"
               echo "should_publish=false"
               echo "tag=$tag"
-              echo "ref=refs/tags/$tag"
+              echo "release_tag=$tag"
             } >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -155,7 +134,7 @@ jobs:
             echo "should_build=true"
             echo "should_publish=true"
             echo "tag=$tag"
-            echo "ref=refs/tags/$tag"
+            echo "release_tag=$tag"
           } >> "$GITHUB_OUTPUT"
           echo "Scheduled macOS backfill for $tag"
 
@@ -170,7 +149,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ needs.preflight.outputs.ref }}
+          ref: ${{ needs.preflight.outputs.release_tag }}
 
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
         with:

@@ -9,11 +9,6 @@ on:
     - cron: '30 9 * * *'
   workflow_dispatch:
     inputs:
-      ref:
-        description: 'Branch, tag, or SHA to test (defaults to master HEAD)'
-        required: false
-        default: ''
-        type: string
       force:
         description: 'Run even if HEAD already passed CI macOS'
         required: false
@@ -24,7 +19,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-macos-${{ inputs.ref || github.ref }}
+  group: ci-macos-${{ github.ref }}
   cancel-in-progress: true
 
 env:
@@ -40,63 +35,35 @@ jobs:
       actions: read
     outputs:
       should_run: ${{ steps.check.outputs.should_run }}
-      ref: ${{ steps.check.outputs.ref }}
     steps:
-      - name: Determine target ref
+      - name: Determine whether to run macOS CI
         id: check
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          INPUT_REF: ${{ inputs.ref }}
+          GITHUB_SHA: ${{ github.sha }}
+          GITHUB_REF_NAME: ${{ github.ref_name }}
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
           INPUT_FORCE: ${{ inputs.force }}
           DEFAULT_BRANCH: master
         run: |
           set -euo pipefail
-          if [ -n "$INPUT_REF" ]; then
-            if ! printf '%s\n' "$INPUT_REF" | grep -Eq '^[A-Za-z0-9._/-]+$'; then
-              echo "::error::Invalid ref input: $INPUT_REF"
-              exit 1
-            fi
-            case "$INPUT_REF" in
-              -*|*..*)
-                echo "::error::Invalid ref input: $INPUT_REF"
-                exit 1
-                ;;
-            esac
-            {
-              echo "should_run=true"
-              echo "ref=$INPUT_REF"
-            } >> "$GITHUB_OUTPUT"
-            echo "Running CI macOS for requested ref $INPUT_REF"
+          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ] && { [ "$INPUT_FORCE" = "true" ] || [ "$GITHUB_REF_NAME" != "$DEFAULT_BRANCH" ]; }; then
+            echo "should_run=true" >> "$GITHUB_OUTPUT"
+            echo "Running CI macOS for ${GITHUB_REF_NAME} (${GITHUB_SHA})"
             exit 0
           fi
 
-          head_sha=$(gh api "repos/${GH_REPO}/commits/${DEFAULT_BRANCH}" --jq .sha)
-          if [ "$INPUT_FORCE" = "true" ]; then
-            {
-              echo "should_run=true"
-              echo "ref=$head_sha"
-            } >> "$GITHUB_OUTPUT"
-            echo "Force-running CI macOS for $head_sha"
-            exit 0
-          fi
-
-          passed=$(gh api "repos/${GH_REPO}/actions/workflows/ci-macos.yml/runs?head_sha=${head_sha}&status=completed&per_page=20" \
+          passed=$(gh api "repos/${GH_REPO}/actions/workflows/ci-macos.yml/runs?head_sha=${GITHUB_SHA}&status=completed&per_page=20" \
             --jq '[.workflow_runs[] | select(.conclusion == "success")] | length' 2>/dev/null || echo 0)
           if [ "${passed:-0}" -gt 0 ]; then
-            echo "HEAD ${head_sha} already passed CI macOS; skipping macos-latest runner"
-            {
-              echo "should_run=false"
-              echo "ref=$head_sha"
-            } >> "$GITHUB_OUTPUT"
+            echo "HEAD ${GITHUB_SHA} already passed CI macOS; skipping macos-latest runner"
+            echo "should_run=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
-          {
-            echo "should_run=true"
-            echo "ref=$head_sha"
-          } >> "$GITHUB_OUTPUT"
-          echo "Scheduled CI macOS for $head_sha"
+          echo "should_run=true" >> "$GITHUB_OUTPUT"
+          echo "Scheduled CI macOS for ${GITHUB_SHA}"
 
   test:
     name: Test (macos-aarch64)
@@ -108,8 +75,6 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ needs.preflight.outputs.ref }}
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
