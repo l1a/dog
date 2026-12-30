@@ -267,7 +267,7 @@ dependencies = [
 
 [[package]]
 name = "dogdns"
-version = "0.10.8"
+version = "0.10.9"
 dependencies = [
  "anstyle",
  "clap",

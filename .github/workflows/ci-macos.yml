@@ -1,12 +1,12 @@
 name: CI macOS
 
-# Overnight and on-demand macOS test suite. Runs a fast `ubuntu-latest` detect first so
+# Scheduled (4x daily) and on-demand macOS test suite. Runs a fast `ubuntu-latest` detect first so
 # `macos-latest` is only acquired when default-branch HEAD has not already passed (or when an
 # explicit `ref` / `force` is supplied via `workflow_dispatch`).
 
 on:
   schedule:
-    - cron: '30 9 * * *'
+    - cron: '49 2,8,14,20 * * *'
   workflow_dispatch:
     inputs:
       force:
@@ -19,8 +19,13 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-macos-${{ github.ref }}
-  cancel-in-progress: true
+  group: >-
+    ${{
+      github.event_name == 'workflow_dispatch' && github.event.inputs.force == 'true'
+      && format('ci-macos-force-{0}', github.run_id)
+      || format('ci-macos-{0}', github.ref)
+    }}
+  cancel-in-progress: false
 
 env:
   CARGO_TERM_COLOR: always
