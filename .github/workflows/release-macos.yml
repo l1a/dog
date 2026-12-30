@@ -1,13 +1,18 @@
 name: Release macOS
 
-# Overnight and on-demand backfill for `dog-<tag>-macos-aarch64.tar.gz`. `release.yml`
-# publishes Linux, Windows, RPM, DEB, and `SHA256SUMS` immediately on tag push; this workflow
-# checks on an `ubuntu-latest` detect whether the macOS archive is still missing before
-# acquiring a `macos-latest` runner.
+# Immediate, scheduled (4x daily), and on-demand backfill for `dog-<tag>-macos-aarch64.tar.gz`.
+# `release.yml` publishes Linux, Windows, RPM, DEB, and `SHA256SUMS` immediately on tag push;
+# this workflow runs on `release.yml` completion (plus 4x daily staggered backfill) and checks
+# on an `ubuntu-latest` detect whether the macOS archive is still missing before acquiring a
+# `macos-latest` runner.
 
 on:
+  workflow_run:
+    workflows: ["Release"]
+    types:
+      - completed
   schedule:
-    - cron: '0 9 * * *'
+    - cron: '19 2,8,14,20 * * *'
   workflow_dispatch:
     inputs:
       tag:
@@ -39,6 +44,11 @@ env:
 jobs:
   detect:
     name: Check macOS release asset
+    if: >-
+      github.event_name != 'workflow_run' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.event == 'push' &&
+       github.event.workflow_run.head_repository.full_name == github.repository)
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
