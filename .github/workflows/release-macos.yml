@@ -44,7 +44,7 @@ concurrency:
       )
       && format('release-macos-noop-{0}', github.run_id)
       || (github.event_name == 'workflow_dispatch'
-          && (inputs.dry_run == true || inputs.force == true || inputs.tag != '')
+          && (github.event.inputs.dry_run == 'true' || github.event.inputs.force == 'true' || github.event.inputs.tag != '')
           && format('release-macos-dispatch-{0}', github.run_id))
       || 'release-macos'
     }}

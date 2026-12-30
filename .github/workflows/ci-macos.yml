@@ -21,7 +21,7 @@ permissions:
 concurrency:
   group: >-
     ${{
-      github.event_name == 'workflow_dispatch' && inputs.force == true
+      github.event_name == 'workflow_dispatch' && github.event.inputs.force == 'true'
       && format('ci-macos-force-{0}', github.run_id)
       || format('ci-macos-{0}', github.ref)
     }}
