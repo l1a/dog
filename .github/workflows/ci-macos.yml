@@ -19,8 +19,13 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-macos-${{ github.ref }}
-  cancel-in-progress: true
+  group: >-
+    ${{
+      github.event_name == 'workflow_dispatch' && inputs.force == true
+      && format('ci-macos-force-{0}', github.run_id)
+      || format('ci-macos-{0}', github.ref)
+    }}
+  cancel-in-progress: false
 
 env:
   CARGO_TERM_COLOR: always
